@@ -444,6 +444,7 @@ private:
     void             pasteEffect();   ///< clipboard file -> every setting
     void             copyStage();     ///< active stage -> clipboard
     void             pasteStage();    ///< clipboard -> active stage
+    void             pasteOutStage(mtx::OutStageMode mode);   ///< clipboard -> out animation
     void             flattenToFirstStage();
 
     /** @brief Move poses between a stage's two ends.
@@ -652,6 +653,7 @@ MultiTransformPlugin::MultiTransformPlugin(OfxImageEffectHandle p_Handle)
     // appear in this list.
     (void)fetchBooleanParam(kParamShowCurve);
     (void)fetchBooleanParam(kParamShowLibrary);
+    (void)fetchChoiceParam(kParamViewerBackdrop);
     (void)fetchBooleanParam(kParamShowQuick);
     (void)fetchBooleanParam(kParamShowTimeline);
     (void)fetchBooleanParam(kParamShowPath);
@@ -689,7 +691,8 @@ MultiTransformPlugin::MultiTransformPlugin(OfxImageEffectHandle p_Handle)
                             kParamBlurSamples, kParamBlurAdaptive, kParamFilter, kParamEdge },
             /* Overlay */ { kParamEditTarget, kParamShowCurve,
                             kParamDragPreview, kParamShowTimeline, kParamShowPath,
-                            kParamShowOpacity, kParamShowDefocus, kParamShowLibrary },
+                            kParamShowOpacity, kParamShowDefocus, kParamShowLibrary,
+                            kParamViewerBackdrop },
             /* Quick   */ {},
             /* Presets */ { kParamPresetFolder, kParamSetFolder,
                             kParamResetFolder },
@@ -1295,6 +1298,8 @@ void MultiTransformPlugin::runQuickAction(int action)
         case kQuickSwapEnds:    transferEnds(activeStageIndex(), 2); break;
         case kQuickCopyStage:   copyStage();          break;
         case kQuickPasteStage:  pasteStage();         break;
+        case kQuickPasteReversed:  pasteOutStage(mtx::kOutReverse);  break;
+        case kQuickPasteContinued: pasteOutStage(mtx::kOutContinue); break;
         case kQuickFlatten:     flattenToFirstStage(); break;
         case kQuickCopyEffect:  copyEffect();         break;
         case kQuickPasteEffect: pasteEffect();        break;
@@ -1333,6 +1338,64 @@ void MultiTransformPlugin::pasteStage()
     }
 
     updateDuration(active);
+    syncStageVisibility();
+}
+
+void MultiTransformPlugin::pasteOutStage(mtx::OutStageMode mode)
+{
+    if (!g_stageClipboard.valid)
+    {
+        sendMessage(OFX::Message::eMessageError, "",
+                    "Nothing to paste.\n\nUse Copy Stage on the intro first -- on this clip or "
+                    "another one.");
+        return;
+    }
+
+    int countIdx = 0;
+    _stageCount->getValue(countIdx);
+    const int count = countIdx + 1;
+
+    // The out animation belongs in a later stage than the intro: stages
+    // compose, and it is built to start where the intro leaves off. Pasted onto
+    // the very stage that was copied, it would replace the intro it is meant
+    // to follow -- so in that case it goes into a new stage after the last
+    // one, which is also the quickest workflow: Copy Stage, then this.
+    int target = activeStageIndex();
+    if (mtx::SameStage(captureStage(target), g_stageClipboard.stage))
+    {
+        if (count >= kMaxStages)
+        {
+            sendMessage(OFX::Message::eMessageError, "",
+                        "All four stages are in use.\n\nPick the stage the out animation should "
+                        "replace with Active Stage, then paste again.");
+            return;
+        }
+        target = count;
+    }
+
+    const mtx::PresetStage out = mtx::MakeOutStage(g_stageClipboard.stage, mode);
+    try
+    {
+        // Suppressed as for Paste Stage: applyStage writes the easing dropdown
+        // and its amounts, and changedParam would otherwise stamp the preset's
+        // canned values over them. The stage count and selection are written in
+        // the same block so one undo takes the whole paste back.
+        _applyingPreset = true;
+        mtx::EditBlock block(this, mode == mtx::kOutReverse ? "Paste Reversed" : "Paste Continued");
+        if (target >= count) _stageCount->setValue(target);   // choice index = count - 1
+        applyStage(target, out);
+        _activeStage->setValue(target);
+        _applyingPreset = false;
+    }
+    catch (...)
+    {
+        // Never leave the suppression on: every later change -- tab clicks
+        // included -- would be silently ignored for the life of the instance.
+        _applyingPreset = false;
+        throw;
+    }
+
+    updateDuration(target);
     syncStageVisibility();
 }
 
@@ -3235,6 +3298,14 @@ void MultiTransformPluginFactory::describeInContext(OFX::ImageEffectDescriptor& 
             "Copy the whole active stage -- poses, timing, easing and path -- to a clipboard "
             "shared by every instance of this effect.",
             "Replace the active stage with the copied one.",
+            "Paste the copied stage as an out animation that plays it backwards: from where it "
+            "ended back to where it started, ending on the clip's last frame, with its curve "
+            "reversed too. Pasted onto the stage it was copied from, it goes into a new stage "
+            "after the last one instead of replacing it.",
+            "Paste the copied stage as an out animation that carries its move on -- the same "
+            "distance, turn and zoom again, out the way it came in -- ending on the clip's last "
+            "frame. A fade-in becomes a fade-out, and the curve is reversed. Pasted onto the "
+            "stage it was copied from, it goes into a new stage after the last one.",
             "Collapse the finished animation into a single held pose in Stage 1 and clear the "
             "rest, for continuing a move across a cut. Undo restores it.",
             "Copy every setting of this effect, to paste onto another clip. Resolve itself can "
@@ -3323,6 +3394,20 @@ void MultiTransformPluginFactory::describeInContext(OFX::ImageEffectDescriptor& 
                          "opacity slider. Also toggled by the BLUR button in the overlay.");
     showDefocus->setDefault(false);
     page->addChild(*showDefocus);
+
+    ChoiceParamDescriptor* backdrop = p_Desc.defineChoiceParam(kParamViewerBackdrop);
+    backdrop->setLabels("Picture Backdrop", "Backdrop", "Picture Backdrop");
+    backdrop->setHint("Veil the picture while you work, so the overlay reads on any shot: "
+                      "Darken for bright footage, Brighten for very dark footage. Drawn by the "
+                      "viewer overlay only -- it is never rendered, so it cannot end up in an "
+                      "export.");
+    backdrop->appendOption("Off");
+    backdrop->appendOption("Darken Picture");
+    backdrop->appendOption("Brighten Picture");
+    backdrop->setDefault(kBackdropOff);
+    backdrop->setAnimates(false);
+    backdrop->setEvaluateOnChange(false);   // the picture does not change; only the overlay
+    page->addChild(*backdrop);
 
     BooleanParamDescriptor* showLib = p_Desc.defineBooleanParam(kParamShowLibrary);
     showLib->setLabels("Show Curve Library", "Curve Library", "Show Curve Library");

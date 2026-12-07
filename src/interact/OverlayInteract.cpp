@@ -258,6 +258,7 @@ bool MultiTransformInteract::buildContextUnsafe(OverlayContext& out, double time
     out.showPath    = GetBool(_effect, kParamShowPath, time);
     out.showOpacity = GetBool(_effect, kParamShowOpacity, time);
     out.showDefocus = GetBool(_effect, kParamShowDefocus, time);
+    out.backdrop    = GetChoice(_effect, kParamViewerBackdrop);
     out.shiftHeld   = _shiftHeld;
     out.ctrlHeld    = _ctrlHeld;
 
@@ -857,6 +858,16 @@ bool MultiTransformInteract::draw(const OFX::DrawArgs& args)
         _defocus.layout(c);
         _quick.layout(c);
 
+        // The veil goes under everything, over the image only. The overlay is
+        // drawn in the viewer and never into a render, so this cannot leak into
+        // a deliverable however long it is left on.
+        if (c.backdrop == kBackdropDarken || c.backdrop == kBackdropBrighten)
+        {
+            SetColour(c, c.backdrop == kBackdropDarken ? Colour{ 0.0f, 0.0f, 0.0f, 0.5f }
+                                                       : Colour{ 1.0f, 1.0f, 1.0f, 0.55f });
+            FillRect(c, c.rod.x1, c.rod.y1, c.rod.x2, c.rod.y2);
+        }
+
         // Back to front: the gizmo lives on the image, the HUD panels above it.
         // The path sits over the gizmo: its handles are small and must not be
         // buried under the gizmo's outline.
@@ -871,6 +882,7 @@ bool MultiTransformInteract::draw(const OFX::DrawArgs& args)
         // Last, and therefore on top of everything: these are modal pickers.
         if (c.showQuick)   _quick.draw(c);
         if (c.showLibrary) _library.draw(c);
+
     }
     catch (...)
     {

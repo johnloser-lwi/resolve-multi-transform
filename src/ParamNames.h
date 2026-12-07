@@ -78,6 +78,11 @@ constexpr const char* kParamBlurAdaptive   = "blurAdaptive";
 
 // --- Overlay state (the Overlay tab) ---
 
+/// A translucent veil over the picture, drawn by the overlay only -- the
+/// viewer, never a render: Off, Darken Picture, Brighten Picture.
+constexpr const char* kParamViewerBackdrop = "viewerBackdrop";
+enum ViewerBackdrop { kBackdropOff = 0, kBackdropDarken = 1, kBackdropBrighten = 2 };
+
 // --- Per stage (suffixed with 1-based index) ---
 // A stage's controls sit directly on their Inspector tabs (Stage, A, B, Easing),
 // with no collapsible groups: see the note above DefineStage.
@@ -149,10 +154,12 @@ enum QuickAction
     kQuickSwapEnds    = 2,
     kQuickCopyStage   = 3,
     kQuickPasteStage  = 4,
-    kQuickFlatten     = 5,
-    kQuickCopyEffect  = 6,
-    kQuickPasteEffect = 7,
-    kQuickActionCount = 8
+    kQuickPasteReversed  = 5,   ///< the copied stage as an out animation, played backwards
+    kQuickPasteContinued = 6,   ///< the copied stage as an out animation, carried on
+    kQuickFlatten     = 7,
+    kQuickCopyEffect  = 8,
+    kQuickPasteEffect = 9,
+    kQuickActionCount = 10
 };
 
 /** @brief Dropdown label for a QuickAction, also used for the overlay's rows. */
@@ -165,6 +172,8 @@ inline const char* QuickActionLabel(int action)
         case kQuickSwapEnds:    return "Swap A and B";
         case kQuickCopyStage:   return "Copy Stage";
         case kQuickPasteStage:  return "Paste Stage";
+        case kQuickPasteReversed:  return "Paste Reversed";
+        case kQuickPasteContinued: return "Paste Continued";
         case kQuickFlatten:     return "Flatten to Stage 1";
         case kQuickCopyEffect:  return "Copy All Settings";
         case kQuickPasteEffect: return "Paste All Settings";
@@ -180,7 +189,8 @@ inline const char* QuickButtonParam(int action)
 {
     static const char* const kNames[kQuickActionCount] = {
         "quickCopyAtoB", "quickCopyBtoA", "quickSwapAB",
-        "quickCopyStage", "quickPasteStage", "quickFlatten",
+        "quickCopyStage", "quickPasteStage", "quickPasteReversed", "quickPasteContinued",
+        "quickFlatten",
         "quickCopyAll", "quickPasteAll" };
     return (action >= 0 && action < kQuickActionCount) ? kNames[action] : "";
 }

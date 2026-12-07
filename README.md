@@ -503,12 +503,13 @@ they work in both Resolve and Fusion.
 
 ### Quick Control
 
-Eight one-shot actions, one button each, on the Inspector's **Quick** tab:
+Ten one-shot actions, one button each, on the Inspector's **Quick** tab:
 
 | Action | Acts on |
 |---|---|
 | Copy A to B / Copy B to A / Swap A and B | the active stage's two ends |
 | Copy Stage / Paste Stage | the active stage |
+| Paste Reversed / Paste Continued | a stage: the copied one, as an [out animation](#out-animations-from-an-intro) |
 | Flatten to Stage 1 | the whole animation |
 | Copy All Settings / Paste All Settings | the whole effect |
 
@@ -517,8 +518,51 @@ full-width buttons there pushed the controls actually being adjusted most of a s
 their own tab they no longer cost anything elsewhere, so each is a single click. Flatten and the
 Paste actions overwrite work; Resolve's undo puts it back.
 
-The same eight are on the overlay behind the **QUICK** button, so none of this needs the Inspector
+The same ten are on the overlay behind the **QUICK** button, so none of this needs the Inspector
 at all. See [the overlay](#viewer-overlay).
+
+### Out animations from an intro
+
+Build the intro in one stage, then press **Copy Stage** and one of:
+
+- **Paste Reversed** -- the intro played backwards: the element leaves the way it came in.
+- **Paste Continued** -- the intro's move carried on: the same distance, turn and zoom again, so
+  the element keeps going and exits out the far side.
+
+Pasted onto the very stage that was copied, the out animation goes into **a new stage after the
+last one** (Stage Count goes up and the new stage is selected) instead of replacing the intro --
+so Copy Stage followed by a paste is the whole job. Pasted onto any other stage, it replaces that
+stage, like Paste Stage.
+
+What the pasted stage holds:
+
+| | Paste Reversed | Paste Continued |
+|---|---|---|
+| Position, rotation, tilt, swivel | back by the intro's change | on by the intro's change |
+| Scale | back by the intro's ratio | on by the same ratio (a grow-from-zero shrinks back instead) |
+| Opacity and blur | reversed: a fade-in becomes a fade-out | reversed |
+| Motion path | the same path, travelled backwards | reflected through the landing point, leaving along the line it arrived on |
+| Easing | the curve played backwards | the curve played backwards |
+| Timing | mirrored across the clip | mirrored across the clip |
+| Per-channel offsets | mirrored: a channel that trailed now leads | mirrored |
+
+**The curve is reversed exactly**: Ease In and Ease Out swap, and so do Anticipation and
+Overshoot, which is precisely the bezier played backwards. The preset name follows where one
+matches (Ease In <-> Ease Out; Linear and Smooth stay), otherwise it reads Custom. A bounce cannot
+be reversed -- the engine only bounces at the end of a move -- so it becomes an anticipation (a
+pull back before leaving) of the same strength.
+
+**Timing is mirrored across the clip**: an intro anchored to Clip Start over frames 0-24 becomes
+an outro anchored to Clip End over -24..0, finishing on the clip's last frame; a Stretch 10-30 %
+becomes 70-90 %. A Timeline-anchored stage keeps its length and ends on the last frame.
+
+**Why the pasted stage starts from "no change".** Stages compose, and a finished stage holds its
+end pose, so the out stage sits on top of wherever the intro left the image and moves by the
+difference. That is exact when the intro lands on the resting pose (scale 1, no rotation, tilt or
+swivel), which is what an intro normally does; when it lands somewhere else, the intro's end scale
+and rotation also act on the out stage's movement. The rules live in `MakeOutStage`
+([`src/Preset.cpp`](src/Preset.cpp)) and are pinned by `tests/test_preset.cpp`, which renders the
+composed animation and checks that the last frames are the intro's first frames played backwards.
 
 ### Copying a whole effect between clips
 
@@ -708,6 +752,14 @@ on when the rewrite happens. The stored values are still tidied up when the clip
 **Resolve does not show OFX overlays by default.** After applying the effect, use the
 on-screen-control dropdown underneath the Viewer and choose **Open FX Overlay**. Works on the
 Edit, Fusion and Color pages.
+
+**Readable on any shot.** Panels and toolbar buttons are near-opaque dark backings, and every
+mark drawn straight onto the picture -- gizmo outlines, path, handles, labels -- has a dark rim
+behind a bright core, so it reads on white footage as well as black. When a shot still fights it,
+**Picture Backdrop** on the Overlay tab lays a veil over the frame: **Darken Picture** (50 %
+black) for bright footage, **Brighten Picture** for very dark footage. The veil is drawn by the
+overlay, which only ever appears in the viewer, so it is never rendered and cannot end up in an
+export however long it is left on.
 
 The overlay has four parts:
 

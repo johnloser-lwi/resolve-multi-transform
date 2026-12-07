@@ -5,6 +5,7 @@
 // undo than an outright failure.
 
 #include "Preset.h"
+#include "ParamNames.h"
 #include "CurvePreset.h"
 #include "Settings.h"
 
@@ -627,6 +628,252 @@ static void TestFileNameSanitising()
     Check(SanitiseFileName("trailing.") == "trailing", "a trailing dot goes");
 }
 
+// --- Out animations made from a copied stage ---------------------------------
+
+/// A PresetStage as the engine sees it: opacity 0..1, easing as a curve.
+static Stage ToEngine(const PresetStage& p)
+{
+    Stage s = Stage::Default();
+    s.enabled = p.enabled;           s.anchor = p.anchor;
+    s.startFrame = p.startFrame;     s.endFrame = p.endFrame;
+    s.scaleFrom = p.scaleFrom;       s.scaleTo = p.scaleTo;
+    s.scaleYFrom = p.scaleYFrom;     s.scaleYTo = p.scaleYTo;   s.linkScale = p.linkScale;
+    s.posXFrom = p.posXFrom;         s.posXTo = p.posXTo;
+    s.posYFrom = p.posYFrom;         s.posYTo = p.posYTo;
+    s.rotFrom = p.rotFrom;           s.rotTo = p.rotTo;
+    s.tiltXFrom = p.tiltXFrom;       s.tiltXTo = p.tiltXTo;
+    s.swivelYFrom = p.swivelYFrom;   s.swivelYTo = p.swivelYTo;
+    s.opacityFrom = p.opacityFrom * 0.01f;  s.opacityTo = p.opacityTo * 0.01f;
+    s.defocusFrom = p.defocusFrom;   s.defocusTo = p.defocusTo;
+    s.anchorX = p.anchorX;           s.anchorY = p.anchorY;
+    s.pathC1X = p.pathC1X;  s.pathC1Y = p.pathC1Y;  s.pathC2X = p.pathC2X;  s.pathC2Y = p.pathC2Y;
+    s.offsetPos = p.offsetPos;       s.offsetScale = p.offsetScale;  s.offsetRot = p.offsetRot;
+    s.offsetTilt = p.offsetTilt;     s.offsetSwivel = p.offsetSwivel;
+    s.offsetOpacity = p.offsetOpacity;  s.offsetDefocus = p.offsetDefocus;
+    s.easing = MakeEasing(p.easeIn, p.easeOut, p.anticipation, p.overshoot, p.bounceType,
+                          p.bounceAmount, p.bounceCount, p.bounceDamping, p.bounceStart);
+    return s;
+}
+
+/// A slide-in from the left that lands on the resting pose, with a bent path,
+/// a zoom, a turn, a fade, a blur, and two channels trailing the move.
+static PresetStage SlideIn()
+{
+    PresetStage s = PresetStage::Default();
+    s.enabled = true;
+    s.anchor = kAnchorClipStart;  s.startFrame = 0.0f;  s.endFrame = 24.0f;
+    s.posXFrom = -1.0f;  s.posYFrom = 0.1f;  s.posXTo = 0.0f;  s.posYTo = 0.0f;
+    s.scaleFrom = 0.6f;  s.scaleTo = 1.0f;   s.scaleYFrom = 0.6f;  s.scaleYTo = 1.0f;
+    s.rotFrom = -45.0f;  s.rotTo = 0.0f;
+    s.opacityFrom = 0.0f;  s.opacityTo = 100.0f;
+    s.defocusFrom = 30.0f; s.defocusTo = 0.0f;
+    s.pathC1X = 0.0f;  s.pathC1Y = 0.25f;  s.pathC2X = 0.1f;  s.pathC2Y = -0.05f;
+    s.offsetPos = 3.0f;  s.offsetOpacity = 6.0f;
+    s.easingPreset = kEasingCustom;
+    s.easeIn = 10.0f;  s.easeOut = 70.0f;  s.anticipation = 20.0f;  s.overshoot = 35.0f;
+    s.bounceType = kBounceNone;
+    return s;
+}
+
+static AnimParams Animation(const PresetStage* stages, int count, float clipLength)
+{
+    AnimParams a = AnimParams::Default();
+    a.stageCount = count;
+    a.clipStart  = 1000.0f;
+    a.clipLength = clipLength;
+    for (int i = 0; i < count; ++i) a.stages[i] = ToEngine(stages[i]);
+    return a;
+}
+
+static void CheckSamePose(const AnimParams& a, float ta, const AnimParams& b, float tb,
+                          const std::string& what)
+{
+    const float W = 1920.0f, H = 1080.0f;
+    const Mat3 ma = EvaluateTransform(a, ta, W, H), mb = EvaluateTransform(b, tb, W, H);
+    double worst = 0.0;
+    for (int i = 0; i < 6; ++i)
+    {
+        // Translation terms are in pixels; compare them on the same footing as
+        // the unit-less ones by scaling down to image widths.
+        const double scale = (i == 2 || i == 5) ? 1.0 / W : 1.0;
+        worst = std::fmax(worst, std::fabs((ma.m[i] - mb.m[i]) * scale));
+    }
+    Check(worst < 2e-3, what + ": transform (worst " + std::to_string(worst) + ")");
+    CheckNear(EvaluateOpacity(a, ta), EvaluateOpacity(b, tb), 2e-3, what + ": opacity");
+    CheckNear(EvaluateDefocus(a, ta), EvaluateDefocus(b, tb), 2e-2, what + ": blur");
+}
+
+static void TestOutStageReverse()
+{
+    std::printf("Paste Reversed plays the intro backwards at the end of the clip\n");
+
+    const PresetStage in  = SlideIn();
+    const PresetStage out = MakeOutStage(in, kOutReverse);
+
+    Check(out.enabled, "the out stage is enabled");
+    Check(out.anchor == kAnchorClipEnd, "a Clip Start intro becomes a Clip End outro");
+    CheckNear(out.startFrame, -24.0, 1e-6, "out starts 24 frames before the last frame");
+    CheckNear(out.endFrame,     0.0, 1e-6, "and ends on it");
+    CheckNear(out.offsetPos, -3.0, 1e-6, "a channel that trailed now leads");
+    CheckNear(out.offsetOpacity, -6.0, 1e-6, "the fade's offset mirrors too");
+
+    // The whole point: intro + outro played at mirrored times. Frame k of the
+    // intro and frame (last - k) of the composed animation must be the same
+    // picture -- position along the bent path, zoom, turn, fade and blur.
+    const float L = 200.0f, last = L - 1.0f;
+    const PresetStage both[2] = { in, out };
+    const AnimParams anim  = Animation(both, 2, L);
+    const AnimParams intro = Animation(&in, 1, L);
+    for (int k = -8; k <= 40; k += 4)
+        CheckSamePose(anim, last - static_cast<float>(k), intro, static_cast<float>(k),
+                      "frame " + std::to_string(k) + " mirrored");
+
+    // Between the two, the picture rests exactly where the intro left it.
+    CheckSamePose(anim, 100.0f, intro, 100.0f, "mid-clip rests on the intro's end pose");
+}
+
+static void TestOutStageContinue()
+{
+    std::printf("Paste Continued carries the move on, leaving the way it arrived\n");
+
+    const PresetStage in  = SlideIn();
+    const PresetStage out = MakeOutStage(in, kOutContinue);
+
+    // Movement continues by the same amount again; fade and blur reverse.
+    CheckNear(out.posXFrom, 0.0, 1e-6, "starts from neutral");
+    CheckNear(out.posXTo,   1.0, 1e-6, "moves on by another full width");
+    CheckNear(out.posYTo,  -0.1, 1e-6, "and the same vertical drift");
+    CheckNear(out.rotTo,   45.0, 1e-6, "turns on by the same angle");
+    CheckNear(out.scaleTo, 1.0 / 0.6, 1e-5, "zooms on by the same ratio");
+    CheckNear(out.opacityTo, 0.0, 1e-6, "the fade-in becomes a fade-out");
+    CheckNear(out.defocusTo, 30.0, 1e-6, "the blur-in becomes a blur-out");
+
+    // The path is the intro's reflected through the landing point, so it
+    // leaves along the line it arrived on: no kink where the stages meet.
+    const Stage si = ToEngine(in), so = ToEngine(out);
+    float a1x, a1y, a2x, a2y, b1x, b1y, b2x, b2y;
+    PathControlPoints(si, a1x, a1y, a2x, a2y);
+    PathControlPoints(so, b1x, b1y, b2x, b2y);
+    const float inX = si.posXTo - a2x, inY = si.posYTo - a2y;   // arrival tangent
+    const float outX = b1x - so.posXFrom, outY = b1y - so.posYFrom;   // departure tangent
+    CheckNear(inX * outY - inY * outX, 0.0, 1e-6, "departure is parallel to arrival");
+    Check(inX * outX + inY * outY > 0.0f, "and in the same direction, not doubling back");
+    for (float e = 0.0f; e <= 1.0f; e += 0.25f)
+    {
+        float ix, iy, ox, oy;
+        EvaluatePath(si, 1.0f - e, ix, iy);
+        EvaluatePath(so, e, ox, oy);
+        CheckNear(ox, (si.posXTo - ix), 1e-5, "path point reflects through the landing (x)");
+        CheckNear(oy, (si.posYTo - iy), 1e-5, "path point reflects through the landing (y)");
+    }
+
+    // On the last frame the picture is the intro's start, carried through the
+    // landing point to the other side.
+    const float L = 200.0f;
+    const PresetStage both[2] = { in, out };
+    const AnimParams anim = Animation(both, 2, L);
+    PresetStage expect = PresetStage::Default();
+    expect.enabled = true;
+    expect.posXFrom = expect.posXTo = 1.0f;   expect.posYFrom = expect.posYTo = -0.1f;
+    expect.rotFrom = expect.rotTo = 45.0f;
+    expect.scaleFrom = expect.scaleTo = 1.0f / 0.6f;
+    expect.scaleYFrom = expect.scaleYTo = 1.0f / 0.6f;
+    expect.opacityFrom = expect.opacityTo = 0.0f;
+    expect.defocusFrom = expect.defocusTo = 30.0f;
+    CheckSamePose(anim, L - 1.0f, Animation(&expect, 1, L), 0.0f, "last frame is the continued pose");
+
+    // Growing from nothing has no ratio to continue: it shrinks back instead.
+    PresetStage grow = SlideIn();
+    grow.scaleFrom = 0.0f;  grow.scaleYFrom = 0.0f;
+    CheckNear(MakeOutStage(grow, kOutContinue).scaleTo, 0.0, 1e-6,
+              "a grow-from-zero continues as a shrink to zero");
+    PresetStage zoom = SlideIn();
+    zoom.scaleFrom = 0.8f;
+    CheckNear(MakeOutStage(zoom, kOutContinue).scaleTo, 1.25, 1e-5, "0.8 -> 1 continues to 1.25");
+}
+
+static void TestOutStageCurve()
+{
+    std::printf("The out stage's curve is the intro's played backwards\n");
+
+    // f_out(t) == 1 - f_in(1 - t), for presets and hand-made curves alike.
+    struct Case { const char* name; float in, out, antic, over; };
+    const Case cases[] = {
+        { "smooth",    42.0f, 42.0f,  0.0f,  0.0f },
+        { "ease in",   42.0f,  0.0f,  0.0f,  0.0f },
+        { "overshoot",  0.0f, 32.0f,  0.0f, 80.0f },
+        { "custom",    70.0f, 10.0f, 30.0f, 60.0f },
+    };
+    for (const Case& c : cases)
+    {
+        PresetStage s = SlideIn();
+        s.easeIn = c.in;  s.easeOut = c.out;  s.anticipation = c.antic;  s.overshoot = c.over;
+        const Easing fin  = ToEngine(s).easing;
+        const Easing fout = ToEngine(MakeOutStage(s, kOutReverse)).easing;
+        double worst = 0.0;
+        for (int i = 0; i <= 40; ++i)
+        {
+            const float t = i / 40.0f;
+            worst = std::fmax(worst, std::fabs(ApplyEasing(t, fout) - (1.0f - ApplyEasing(1.0f - t, fin))));
+        }
+        Check(worst < 1e-3, std::string(c.name) + " reverses exactly (worst " + std::to_string(worst) + ")");
+    }
+
+    // The preset name follows when a preset matches, otherwise Custom.
+    const auto renamed = [](int preset) {
+        PresetStage s = SlideIn();
+        const EasingPresetValues v = PresetValues(preset);
+        s.easingPreset = preset;
+        s.easeIn = v.easeIn;  s.easeOut = v.easeOut;
+        s.anticipation = v.anticipation;  s.overshoot = v.overshoot;
+        s.bounceType = v.bounceType;  s.bounceAmount = v.bounceAmount;
+        s.bounceCount = v.bounceCount;  s.bounceDamping = v.bounceDamping;
+        s.bounceStart = v.bounceStart;
+        return MakeOutStage(s, kOutReverse);
+    };
+    Check(renamed(kEasingEaseIn).easingPreset  == kEasingEaseOut, "Ease In becomes Ease Out");
+    Check(renamed(kEasingEaseOut).easingPreset == kEasingEaseIn,  "Ease Out becomes Ease In");
+    Check(renamed(kEasingSmooth).easingPreset  == kEasingSmooth,  "Smooth stays Smooth");
+    Check(renamed(kEasingLinear).easingPreset  == kEasingLinear,  "Linear stays Linear");
+    Check(renamed(kEasingOvershoot).easingPreset == kEasingCustom, "Overshoot reversed is Custom");
+
+    // A bounce cannot ring before a move starts; it becomes a pull-back.
+    const PresetStage b = renamed(kEasingBounce);
+    Check(b.bounceType == kBounceNone, "a reversed bounce stops bouncing");
+    CheckNear(b.anticipation, PresetValues(kEasingBounce).bounceAmount, 1e-6,
+              "and anticipates by the bounce's strength");
+    Check(b.easingPreset == kEasingCustom, "and is Custom");
+}
+
+static void TestOutStageTiming()
+{
+    std::printf("Out stage timing mirrors across the clip, whatever the anchor\n");
+
+    PresetStage s = SlideIn();
+    s.anchor = kAnchorStretch;  s.startFrame = 10.0f;  s.endFrame = 30.0f;
+    PresetStage o = MakeOutStage(s, kOutReverse);
+    Check(o.anchor == kAnchorStretch, "Stretch stays Stretch");
+    CheckNear(o.startFrame, 70.0, 1e-5, "10..30 % mirrors to 70..");
+    CheckNear(o.endFrame,   90.0, 1e-5, "..90 %");
+
+    s.anchor = kAnchorClipEnd;  s.startFrame = -30.0f;  s.endFrame = -5.0f;
+    o = MakeOutStage(s, kOutContinue);
+    Check(o.anchor == kAnchorClipStart, "an outro pasted this way becomes an intro");
+    CheckNear(o.startFrame,  5.0, 1e-6, "-30..-5 from the end mirrors to 5..");
+    CheckNear(o.endFrame,   30.0, 1e-6, "..30 from the start");
+
+    s.anchor = kAnchorTimeline;  s.startFrame = 1000.0f;  s.endFrame = 1024.0f;
+    o = MakeOutStage(s, kOutReverse);
+    Check(o.anchor == kAnchorClipEnd, "a Timeline stage keeps its length but ends on the last frame");
+    CheckNear(o.startFrame, -24.0, 1e-6, "24 frames long");
+    CheckNear(o.endFrame,     0.0, 1e-6, "ending on the last frame");
+
+    Check(SameStage(SlideIn(), SlideIn()), "a stage is the same as its copy");
+    PresetStage moved = SlideIn();
+    moved.posXFrom += 0.01f;
+    Check(!SameStage(SlideIn(), moved), "and not once a value differs");
+}
+
 int main()
 {
     std::printf("=== MultiTransform preset tests ===\n");
@@ -644,6 +891,10 @@ int main()
     TestSettings();
     TestCurvePresets();
     TestFileNameSanitising();
+    TestOutStageReverse();
+    TestOutStageContinue();
+    TestOutStageCurve();
+    TestOutStageTiming();
 
     std::printf("\n%d checks, %d failure(s)\n", g_checks, g_failures);
     if (g_failures == 0) std::printf("ALL TESTS PASSED\n");

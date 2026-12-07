@@ -144,7 +144,7 @@ void CurveWidget::draw(const OverlayContext& c)
                          ? (c.time - s.startFrame) / (s.endFrame - s.startFrame) : 0.0;
         const OfxPointD ph = unitToPanel(Clamp(raw, 0.0, 1.0), prog);
         SetColour(c, colours::kPlayhead);
-        Ellipse(c, ph.x, ph.y, c.sx(4.0), c.sy(4.0));
+        FillEllipse(c, ph.x, ph.y, c.sx(4.0), c.sy(4.0));
     }
 
     // Numeric read-out: the curve is for feel, the numbers for repeatability.

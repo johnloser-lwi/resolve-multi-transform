@@ -9,10 +9,12 @@
 // that wrong is the classic overlay bug where handles become unusably tiny when
 // you zoom out.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "AnimEngine.h"
 
@@ -30,11 +32,15 @@ struct Colour
 // A restrained palette: the overlay sits on top of the user's picture, so it
 // stays legible without shouting over the image.
 namespace colours {
-constexpr Colour kPanel      = { 0.08f, 0.09f, 0.11f, 0.82f };
-constexpr Colour kPanelEdge  = { 0.35f, 0.38f, 0.44f, 0.90f };
-constexpr Colour kText       = { 0.88f, 0.90f, 0.94f, 1.00f };
-constexpr Colour kTextDim    = { 0.55f, 0.58f, 0.64f, 1.00f };
-constexpr Colour kGrid       = { 0.28f, 0.30f, 0.35f, 0.70f };
+// Panels are near-opaque. At 82 % they let white footage lift the backing to a
+// mid grey, and the light grey text and grid on them all but vanished; at 94 %
+// a panel is the same dark on any picture, which is the only way its own
+// contents can be designed once for every shot.
+constexpr Colour kPanel      = { 0.08f, 0.09f, 0.11f, 0.94f };
+constexpr Colour kPanelEdge  = { 0.40f, 0.43f, 0.50f, 1.00f };
+constexpr Colour kText       = { 0.92f, 0.94f, 0.97f, 1.00f };
+constexpr Colour kTextDim    = { 0.66f, 0.69f, 0.75f, 1.00f };
+constexpr Colour kGrid       = { 0.34f, 0.36f, 0.42f, 0.85f };
 constexpr Colour kAccent     = { 0.20f, 0.72f, 1.00f, 1.00f };
 constexpr Colour kPlayhead   = { 1.00f, 0.85f, 0.25f, 1.00f };
 constexpr Colour kGizmo      = { 0.20f, 0.85f, 1.00f, 0.95f };
@@ -59,9 +65,10 @@ constexpr Colour kHandle     = { 1.00f, 1.00f, 1.00f, 1.00f };
  *  red would have thrown away.
  *
  *  Not fully opaque, so the picture underneath is still readable through the
- *  rim rather than being blocked out by a heavy outline.
+ *  rim rather than being blocked out by a heavy outline. (It was 72 %, which
+ *  read on mid tones but let thin marks and small text dissolve into white.)
  */
-constexpr Colour kHalo       = { 0.00f, 0.00f, 0.00f, 0.72f };
+constexpr Colour kHalo       = { 0.00f, 0.00f, 0.00f, 0.90f };
 
 /// Per-stage lane colours, distinct enough to tell apart at a glance.
 constexpr Colour kStage[4] = {
@@ -132,6 +139,11 @@ struct OverlayContext
     bool showPath     = false;
     bool showOpacity  = false;
     bool showDefocus  = false;
+
+    /// Viewer-only veil over the picture, to make the overlay readable on
+    /// footage that fights it: 0 off, 1 darken, 2 brighten. See
+    /// kParamViewerBackdrop.
+    int  backdrop     = 0;
 
     /// Shift held. OFX's pen actions carry no modifier state at all -- PenArgs
     /// has position and pressure and nothing else -- so this is tracked from
@@ -260,10 +272,82 @@ inline void SetLineWidth(const OverlayContext& c, float w)
     OFX::Private::gDrawSuite->setLineWidth(c.ctx, w * static_cast<float>(c.uiScale));
 }
 
+// --- Fills -------------------------------------------------------------------
+//
+// Resolve's overlay on macOS draws kOfxDrawPrimitiveRectangle, Polygon and
+// Ellipse as outlines only -- the inside is never shaded -- while a wide line
+// is drawn solid. So on the Mac every fill is laid down as horizontal wide-line
+// stripes instead. Each stripe is exactly one row tall so neighbours abut
+// without overlapping: an overlap would stack a translucent colour into visible
+// bands. Hosts that fill the primitives as the spec says keep using them.
+
+#if defined(__APPLE__)
+constexpr bool kHostFillsShapes = false;
+#else
+constexpr bool kHostFillsShapes = true;
+#endif
+
+/** @brief Fill a convex polygon with horizontal wide-line stripes no taller
+ *  than `maxStripePt` screen points. Leaves the line width at 1. */
+inline void StripeFill(const OverlayContext& c, const OfxPointD* pts, int n,
+                       double maxStripePt)
+{
+    if (n < 3) return;
+    double yMin = pts[0].y, yMax = pts[0].y;
+    for (int i = 1; i < n; ++i)
+    {
+        yMin = std::min(yMin, pts[i].y);
+        yMax = std::max(yMax, pts[i].y);
+    }
+    const double py       = c.pixelScale.y > 1e-12 ? c.pixelScale.y : 1.0;
+    const double heightPt = (yMax - yMin) / py;
+    if (!(heightPt > 0.0)) return;
+
+    const int    rows = std::max(1, static_cast<int>(std::ceil(heightPt / maxStripePt)));
+    const double step = (yMax - yMin) / rows;
+
+    std::vector<OfxPointD> segs;
+    segs.reserve(static_cast<size_t>(rows) * 2);
+    for (int r = 0; r < rows; ++r)
+    {
+        const double y  = yMin + (r + 0.5) * step;
+        double       xl = 1e300, xr = -1e300;
+        for (int i = 0; i < n; ++i)
+        {
+            const OfxPointD& a = pts[i];
+            const OfxPointD& b = pts[(i + 1) % n];
+            if ((a.y > y) == (b.y > y)) continue;       // edge does not cross this row
+            const double x = a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
+            xl = std::min(xl, x);
+            xr = std::max(xr, x);
+        }
+        if (xr > xl)
+        {
+            segs.push_back({ xl, y });
+            segs.push_back({ xr, y });
+        }
+    }
+
+    OFX::Private::gDrawSuite->setLineWidth(c.ctx,
+        static_cast<float>(heightPt / rows * c.uiScale));
+    if (!segs.empty())
+        OFX::Private::gDrawSuite->draw(c.ctx, kOfxDrawPrimitiveLines, segs.data(),
+                                       static_cast<int>(segs.size()));
+    OFX::Private::gDrawSuite->setLineWidth(c.ctx, static_cast<float>(c.uiScale));
+}
+
 inline void FillRect(const OverlayContext& c, double x1, double y1, double x2, double y2)
 {
-    const OfxPointD p[2] = { { x1, y1 }, { x2, y2 } };
-    OFX::Private::gDrawSuite->draw(c.ctx, kOfxDrawPrimitiveRectangle, p, 2);
+    if (kHostFillsShapes)
+    {
+        const OfxPointD p[2] = { { x1, y1 }, { x2, y2 } };
+        OFX::Private::gDrawSuite->draw(c.ctx, kOfxDrawPrimitiveRectangle, p, 2);
+        return;
+    }
+    if (x2 < x1) std::swap(x1, x2);
+    if (y2 < y1) std::swap(y1, y2);
+    const OfxPointD q[4] = { { x1, y1 }, { x2, y1 }, { x2, y2 }, { x1, y2 } };
+    StripeFill(c, q, 4, 16.0);      // straight sides: any stripe height is exact
 }
 
 inline void StrokeRect(const OverlayContext& c, double x1, double y1, double x2, double y2)
@@ -287,7 +371,11 @@ inline void Polyline(const OverlayContext& c, const OfxPointD* pts, int n)
  *  kOfxDrawPrimitiveRectangle takes two corners and is axis-aligned. */
 inline void Polygon(const OverlayContext& c, const OfxPointD* pts, int n)
 {
-    if (n >= 3) OFX::Private::gDrawSuite->draw(c.ctx, kOfxDrawPrimitivePolygon, pts, n);
+    if (n < 3) return;
+    if (kHostFillsShapes)
+        OFX::Private::gDrawSuite->draw(c.ctx, kOfxDrawPrimitivePolygon, pts, n);
+    else
+        StripeFill(c, pts, n, 1.0);  // slanted sides: fine rows keep the edge smooth
 }
 
 inline void LineLoop(const OverlayContext& c, const OfxPointD* pts, int n)
@@ -301,9 +389,78 @@ inline void Ellipse(const OverlayContext& c, double cx, double cy, double rx, do
     OFX::Private::gDrawSuite->draw(c.ctx, kOfxDrawPrimitiveEllipse, p, 2);
 }
 
+/** @brief A solid ellipse. Ellipse() itself is the outline. */
+inline void FillEllipse(const OverlayContext& c, double cx, double cy, double rx, double ry)
+{
+    if (kHostFillsShapes)
+    {
+        Ellipse(c, cx, cy, rx, ry);
+        return;
+    }
+    constexpr int kSides = 24;
+    OfxPointD p[kSides];
+    for (int i = 0; i < kSides; ++i)
+    {
+        const double a = 6.283185307179586 * i / kSides;
+        p[i] = { cx + rx * std::cos(a), cy + ry * std::sin(a) };
+    }
+    StripeFill(c, p, kSides, 1.0);
+}
+
+/** @brief Rough on-screen width of a string, in screen pixels.
+ *
+ * An estimate, and it has to be: OfxDrawSuite has no text-metrics call at all.
+ * `drawText` is the only text entry point and nothing reports a width, so the
+ * true size of a label is simply not knowable from a plugin.
+ *
+ * Deliberately a little pessimistic. Erring wide costs at most one trimmed
+ * character; erring narrow puts text back outside its box, which is the bug
+ * this exists to stop.
+ */
+inline double EstimateTextPx(const std::string& text)
+{
+    constexpr double kGlyphAdvancePx = 7.0;
+    return static_cast<double>(text.size()) * kGlyphAdvancePx;
+}
+
+// Resolve's overlay on macOS ignores the alignment flags altogether: every
+// string is drawn left-aligned with its baseline on the anchor. A header asked
+// to hang *down* from a panel's top edge therefore stood up out of the panel
+// onto the picture, and right-aligned read-outs ran off the panel's right side.
+// So on the Mac the requested alignment is applied here, by moving the anchor,
+// and the host is only ever asked for Left|Baseline -- the one combination it
+// draws as specified. Widths are estimated (OfxDrawSuite has no text metrics),
+// which is close enough for the short labels the overlay uses.
+#if defined(__APPLE__)
+constexpr bool kHostAlignsText = false;
+#else
+constexpr bool kHostAlignsText = true;
+#endif
+
+constexpr double kTextCapPx     = 9.0;   // baseline to the top of a capital
+constexpr double kTextDescentPx = 3.0;   // baseline to the bottom of a descender
+
 inline void Text(const OverlayContext& c, const std::string& s, double x, double y,
                  int alignment = kOfxDrawTextAlignmentLeft)
 {
+    if (!kHostAlignsText)
+    {
+        const bool left   = (alignment & kOfxDrawTextAlignmentLeft) != 0;
+        const bool right  = (alignment & kOfxDrawTextAlignmentRight) != 0;
+        const bool top   = (alignment & kOfxDrawTextAlignmentTop) != 0;
+        const bool base   = (alignment & kOfxDrawTextAlignmentBaseline) != 0;
+        const bool bottom = (alignment & kOfxDrawTextAlignmentBottom) != 0;
+
+        const double w = c.sx(EstimateTextPx(s));
+        if (left && right) x -= w * 0.5;                 // CenterH
+        else if (right)    x -= w;
+
+        if (top && base)   y -= c.sy(kTextCapPx * 0.5);  // CenterV
+        else if (top)      y -= c.sy(kTextCapPx);
+        else if (bottom)   y += c.sy(kTextDescentPx);
+
+        alignment = kOfxDrawTextAlignmentLeft | kOfxDrawTextAlignmentBaseline;
+    }
     const OfxPointD p = { x, y };
     OFX::Private::gDrawSuite->drawText(c.ctx, s.c_str(), &p, alignment);
 }
@@ -332,7 +489,7 @@ inline void Handle(const OverlayContext& c, double x, double y,
 // rim visible either side of a thin line. See colours::kHalo for why this is
 // done instead of choosing a more visible colour.
 
-constexpr double kHaloExtraPx = 2.0;
+constexpr double kHaloExtraPx = 2.5;
 
 inline void HaloLine(const OverlayContext& c, double x1, double y1, double x2, double y2,
                      const Colour& col, double widthPx = 1.5)
@@ -379,17 +536,19 @@ inline void HaloDot(const OverlayContext& c, double cx, double cy,
                     double rx, double ry, const Colour& col)
 {
     SetColour(c, colours::kHalo);
-    Ellipse(c, cx, cy, rx + c.sx(kHaloExtraPx * 0.5), ry + c.sy(kHaloExtraPx * 0.5));
+    FillEllipse(c, cx, cy, rx + c.sx(kHaloExtraPx * 0.5), ry + c.sy(kHaloExtraPx * 0.5));
     SetColour(c, col);
-    Ellipse(c, cx, cy, rx, ry);
+    FillEllipse(c, cx, cy, rx, ry);
 }
 
 /** @brief Text with a dark outline, for labels that sit on the picture.
  *
- *  Drawn as four offset copies rather than one drop shadow: a shadow only
- *  protects the two edges it falls on, and a label over white footage needs all
- *  four. There is no text-metrics or outline call in OfxDrawSuite to do this
- *  properly, so it is five draws of the same string -- cheap enough, since only
+ *  Drawn as eight offset copies -- the four diagonals and the four sides --
+ *  rather than one drop shadow: a shadow only protects the two edges it falls
+ *  on, and a label over white footage needs all of them. Diagonals alone left
+ *  the straight strokes of letters with a gap of bare picture beside them.
+ *  There is no text-metrics or outline call in OfxDrawSuite to do this
+ *  properly, so it is nine draws of the same string -- cheap enough, since only
  *  a handful of labels are ever over the image rather than on a panel. */
 inline void HaloText(const OverlayContext& c, const std::string& s, double x, double y,
                      const Colour& col, int alignment = kOfxDrawTextAlignmentLeft)
@@ -398,30 +557,14 @@ inline void HaloText(const OverlayContext& c, const std::string& s, double x, do
     const double oy = c.sy(1.0);
 
     SetColour(c, colours::kHalo);
-    Text(c, s, x - ox, y - oy, alignment);
-    Text(c, s, x + ox, y - oy, alignment);
-    Text(c, s, x - ox, y + oy, alignment);
-    Text(c, s, x + ox, y + oy, alignment);
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx)
+            if (dx != 0 || dy != 0) Text(c, s, x + dx * ox, y + dy * oy, alignment);
 
     SetColour(c, col);
     Text(c, s, x, y, alignment);
 }
 
-/** @brief Rough on-screen width of a string, in screen pixels.
- *
- * An estimate, and it has to be: OfxDrawSuite has no text-metrics call at all.
- * `drawText` is the only text entry point and nothing reports a width, so the
- * true size of a label is simply not knowable from a plugin.
- *
- * Deliberately a little pessimistic. Erring wide costs at most one trimmed
- * character; erring narrow puts text back outside its box, which is the bug
- * this exists to stop.
- */
-inline double EstimateTextPx(const std::string& text)
-{
-    constexpr double kGlyphAdvancePx = 7.0;
-    return static_cast<double>(text.size()) * kGlyphAdvancePx;
-}
 
 /** @brief Trim @p text until the estimate fits @p maxPx. */
 inline std::string FitLabel(const std::string& text, double maxPx)

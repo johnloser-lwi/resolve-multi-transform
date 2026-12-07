@@ -79,7 +79,7 @@ void QuickWidget::draw(const OverlayContext& c)
     Text(c, "QUICK CONTROL", _rect.x1 + c.sx(kPadPx), _rect.y2 - c.sy(6.0),
          kOfxDrawTextAlignmentLeft | kOfxDrawTextAlignmentTop);
 
-    // Which stage the first six act on. Without it the panel would be the one
+    // Which stage the stage actions act on. Without it the panel would be the one
     // place in the overlay where "the stage" is not right next to the answer.
     SetColour(c, colours::kTextDim);
     Text(c, std::string("Stage ") + std::to_string(c.activeStage + 1),

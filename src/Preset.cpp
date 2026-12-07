@@ -1,6 +1,7 @@
 #include "Preset.h"
 
 #include "Json.h"
+#include "ParamNames.h"   // easing preset table, for naming a reversed curve
 
 #include <cmath>
 
@@ -411,6 +412,165 @@ void RescaleTiming(PresetData& d, float targetClipLength)
     }
 
     d.sourceClipLength = targetClipLength;
+}
+
+namespace {
+
+constexpr float kTiny = 1e-4f;
+
+/// a / b, or @p fallback when b is too close to zero to divide by.
+float Ratio(float a, float b, float fallback)
+{
+    return std::fabs(b) > kTiny ? a / b : fallback;
+}
+
+/// Time-reverse the easing curve in place.
+///
+/// The curve is cubic-bezier(x1, y1, x2, y2) with x1 = easeIn, x2 = 1 - easeOut,
+/// y1 = -anticipation, y2 = 1 + overshoot (all scaled; see MakeEasing). Played
+/// backwards, f'(t) = 1 - f(1 - t), which is the bezier with control points
+/// (1 - x2, 1 - y2) and (1 - x1, 1 - y1): exactly the two pairs swapped.
+void ReverseEasing(PresetStage& s)
+{
+    const float easeIn = s.easeIn,       easeOut   = s.easeOut;
+    const float antic  = s.anticipation, overshoot = s.overshoot;
+    s.easeIn       = easeOut;
+    s.easeOut      = easeIn;
+    s.anticipation = overshoot;
+    s.overshoot    = antic;
+
+    // A bounce rings out after the move lands; reversed, it would have to ring
+    // *before* the move starts, which the engine cannot express. The nearest
+    // shape it can is an anticipation -- a pull back before leaving.
+    if (s.bounceType != kBounceNone)
+    {
+        // While bouncing the engine ignores overshoot in the approach, so the
+        // value swapped into anticipation above never played; use the bounce.
+        float a = std::fabs(s.bounceAmount);
+        if (a > 100.0f) a = 100.0f;
+        s.anticipation = a;
+        s.bounceType   = kBounceNone;
+    }
+
+    // Name the curve after a preset only if one now matches it exactly; any
+    // other shape is Custom, which is what hand-made values are anyway.
+    s.easingPreset = kEasingCustom;
+    for (int p = kEasingLinear; p < kEasingCustom; ++p)
+    {
+        const EasingPresetValues v = PresetValues(p);
+        if (v.bounceType == kBounceNone
+            && std::fabs(v.easeIn - s.easeIn) < kTiny && std::fabs(v.easeOut - s.easeOut) < kTiny
+            && std::fabs(v.anticipation - s.anticipation) < kTiny
+            && std::fabs(v.overshoot - s.overshoot) < kTiny)
+        {
+            s.easingPreset = p;
+            break;
+        }
+    }
+}
+
+} // namespace
+
+PresetStage MakeOutStage(const PresetStage& in, OutStageMode mode)
+{
+    const bool cont = (mode == kOutContinue);
+    PresetStage o = in;
+    o.enabled = true;
+
+    // --- Timing: mirrored across the clip -------------------------------------
+    switch (in.anchor)
+    {
+        case kAnchorClipStart:
+        case kAnchorClipEnd:
+            // Clip Start s..e and Clip End -e..-s are mirror images.
+            o.anchor     = (in.anchor == kAnchorClipStart) ? kAnchorClipEnd : kAnchorClipStart;
+            o.startFrame = -in.endFrame;
+            o.endFrame   = -in.startFrame;
+            break;
+        case kAnchorStretch:
+            o.startFrame = 100.0f - in.endFrame;
+            o.endFrame   = 100.0f - in.startFrame;
+            break;
+        default:   // Timeline: absolute frames cannot be mirrored without the clip
+        {
+            const float dur = in.endFrame > in.startFrame ? in.endFrame - in.startFrame : 0.0f;
+            o.anchor     = kAnchorClipEnd;
+            o.startFrame = -dur;
+            o.endFrame   = 0.0f;
+            break;
+        }
+    }
+
+    // A channel that trailed by d frames on the way in leads by d on the way out.
+    o.offsetPos     = -in.offsetPos;
+    o.offsetScale   = -in.offsetScale;
+    o.offsetRot     = -in.offsetRot;
+    o.offsetTilt    = -in.offsetTilt;
+    o.offsetSwivel  = -in.offsetSwivel;
+    o.offsetOpacity = -in.offsetOpacity;
+    o.offsetDefocus = -in.offsetDefocus;
+
+    // --- Poses: from neutral, by the difference -------------------------------
+    // Additive channels: reverse goes back by B - A, continue goes on by it.
+    const auto add = [cont](float a, float b) { return cont ? b - a : a - b; };
+    // Scale multiplies. Continuing a move that starts from nothing has no
+    // ratio to continue, so it reverses instead.
+    const auto mul = [cont](float a, float b) {
+        if (cont && std::fabs(a) > kTiny) return b / a;
+        return Ratio(a, b, a);
+    };
+
+    o.posXFrom = 0.0f;  o.posXTo = add(in.posXFrom, in.posXTo);
+    o.posYFrom = 0.0f;  o.posYTo = add(in.posYFrom, in.posYTo);
+    o.rotFrom     = 0.0f;  o.rotTo     = add(in.rotFrom,     in.rotTo);
+    o.tiltXFrom   = 0.0f;  o.tiltXTo   = add(in.tiltXFrom,   in.tiltXTo);
+    o.swivelYFrom = 0.0f;  o.swivelYTo = add(in.swivelYFrom, in.swivelYTo);
+    o.scaleFrom   = 1.0f;  o.scaleTo   = mul(in.scaleFrom,  in.scaleTo);
+    o.scaleYFrom  = 1.0f;  o.scaleYTo  = mul(in.scaleYFrom, in.scaleYTo);
+
+    // Opacity multiplies and blur adds between stages; both always reverse.
+    float opacity = 100.0f * Ratio(in.opacityFrom, in.opacityTo, in.opacityFrom * 0.01f);
+    o.opacityFrom = 100.0f;
+    o.opacityTo   = opacity < 0.0f ? 0.0f : (opacity > 100.0f ? 100.0f : opacity);
+    const float blur = in.defocusFrom - in.defocusTo;
+    o.defocusFrom = 0.0f;
+    o.defocusTo   = blur > 0.0f ? blur : 0.0f;
+
+    // --- Motion path ----------------------------------------------------------
+    // Handles are offsets from the 1/3 and 2/3 points of the straight line, so
+    // walking the same curve backwards swaps them; reflecting it through the
+    // end point (continue) also negates them.
+    const float c1x = in.pathC1X, c1y = in.pathC1Y, c2x = in.pathC2X, c2y = in.pathC2Y;
+    const float k = cont ? -1.0f : 1.0f;
+    o.pathC1X = k * c2x;  o.pathC1Y = k * c2y;
+    o.pathC2X = k * c1x;  o.pathC2Y = k * c1y;
+
+    ReverseEasing(o);
+    return o;
+}
+
+bool SameStage(const PresetStage& a, const PresetStage& b)
+{
+    const float fa[] = { a.startFrame, a.endFrame, a.scaleFrom, a.scaleTo, a.scaleYFrom, a.scaleYTo,
+                         a.posXFrom, a.posYFrom, a.posXTo, a.posYTo, a.rotFrom, a.rotTo,
+                         a.tiltXFrom, a.tiltXTo, a.swivelYFrom, a.swivelYTo, a.opacityFrom,
+                         a.opacityTo, a.defocusFrom, a.defocusTo, a.anchorX, a.anchorY,
+                         a.pathC1X, a.pathC1Y, a.pathC2X, a.pathC2Y, a.offsetPos, a.offsetScale,
+                         a.offsetRot, a.offsetTilt, a.offsetSwivel, a.offsetOpacity,
+                         a.offsetDefocus, a.easeIn, a.easeOut, a.anticipation, a.overshoot,
+                         a.bounceAmount, a.bounceCount, a.bounceDamping, a.bounceStart };
+    const float fb[] = { b.startFrame, b.endFrame, b.scaleFrom, b.scaleTo, b.scaleYFrom, b.scaleYTo,
+                         b.posXFrom, b.posYFrom, b.posXTo, b.posYTo, b.rotFrom, b.rotTo,
+                         b.tiltXFrom, b.tiltXTo, b.swivelYFrom, b.swivelYTo, b.opacityFrom,
+                         b.opacityTo, b.defocusFrom, b.defocusTo, b.anchorX, b.anchorY,
+                         b.pathC1X, b.pathC1Y, b.pathC2X, b.pathC2Y, b.offsetPos, b.offsetScale,
+                         b.offsetRot, b.offsetTilt, b.offsetSwivel, b.offsetOpacity,
+                         b.offsetDefocus, b.easeIn, b.easeOut, b.anticipation, b.overshoot,
+                         b.bounceAmount, b.bounceCount, b.bounceDamping, b.bounceStart };
+    for (std::size_t i = 0; i < sizeof(fa) / sizeof(fa[0]); ++i)
+        if (std::fabs(fa[i] - fb[i]) > kTiny) return false;
+    return a.enabled == b.enabled && a.anchor == b.anchor && a.linkScale == b.linkScale
+        && a.easingPreset == b.easingPreset && a.bounceType == b.bounceType;
 }
 
 } // namespace mtx
