@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 
 #include "AnimEngine.h"   // BounceType, used by the easing presets below
@@ -137,7 +139,7 @@ constexpr const char* kParamQuickApply      = "quickApply";
 
 /// Overlay's QUICK panel. The overlay writes kParamQuickAction and then flips
 /// this, so the choice parameter doubles as the argument and one trigger serves
-/// all eight actions. See kParamLoadFromOverlay for why a boolean, not a button.
+/// every action. See kParamLoadFromOverlay for why a boolean, not a button.
 constexpr const char* kParamQuickFromOverlay = "quickFromOverlay";
 
 /// Whether the overlay's Quick Control panel is up. Hidden and not persisted:
@@ -152,15 +154,42 @@ enum QuickAction
     kQuickCopyFromTo  = 0,   ///< FROM pose -> TO pose, active stage
     kQuickCopyToFrom  = 1,
     kQuickSwapEnds    = 2,
-    kQuickCopyStage   = 3,
-    kQuickPasteStage  = 4,
-    kQuickPasteReversed  = 5,   ///< the copied stage as an out animation, played backwards
-    kQuickPasteContinued = 6,   ///< the copied stage as an out animation, carried on
-    kQuickFlatten     = 7,
-    kQuickCopyEffect  = 8,
-    kQuickPasteEffect = 9,
-    kQuickActionCount = 10
+    kQuickPunchIn     = 3,   ///< B scale + kPunchStep, active stage
+    kQuickPunchOut    = 4,   ///< B scale - kPunchStep
+    kQuickCopyStage   = 5,
+    kQuickPasteStage  = 6,
+    kQuickPasteReversed  = 7,   ///< the copied stage as an out animation, played backwards
+    kQuickPasteContinued = 8,   ///< the copied stage as an out animation, carried on
+    kQuickFlatten     = 9,
+    kQuickCopyEffect  = 10,
+    kQuickPasteEffect = 11,
+    kQuickActionCount = 12
 };
+
+/// How far one Punch In / Punch Out press moves the B scale.
+constexpr double kPunchStep = 0.1;
+
+/// Punch Out stops here rather than at zero, where the picture would vanish.
+constexpr double kPunchMinScale = 0.1;
+
+/** @brief A B scale after one Punch press of @p delta.
+ *
+ *  Rounded to hundredths: 1.0 + 0.1 + 0.1 in binary is 1.2000000000000002, and a
+ *  slider showing that after two clicks would read as a bug. Hundredths rather
+ *  than tenths, so a hand-set 1.05 steps to 1.15 and keeps the offset the user
+ *  chose instead of being snapped away. */
+inline double PunchedScale(double scale, double delta)
+{
+    const double next = std::round((scale + delta) * 100.0) / 100.0;
+    return std::max(next, kPunchMinScale);
+}
+
+/** @brief Actions that are pressed repeatedly, so the overlay's QUICK panel
+ *  stays open after them instead of closing like it does for one-shot ones. */
+inline bool QuickActionRepeats(int action)
+{
+    return action == kQuickPunchIn || action == kQuickPunchOut;
+}
 
 /** @brief Dropdown label for a QuickAction, also used for the overlay's rows. */
 inline const char* QuickActionLabel(int action)
@@ -170,6 +199,8 @@ inline const char* QuickActionLabel(int action)
         case kQuickCopyFromTo:  return "Copy A to B";
         case kQuickCopyToFrom:  return "Copy B to A";
         case kQuickSwapEnds:    return "Swap A and B";
+        case kQuickPunchIn:     return "Punch In  (B +0.1)";
+        case kQuickPunchOut:    return "Punch Out (B -0.1)";
         case kQuickCopyStage:   return "Copy Stage";
         case kQuickPasteStage:  return "Paste Stage";
         case kQuickPasteReversed:  return "Paste Reversed";
@@ -188,7 +219,7 @@ inline const char* QuickActionLabel(int action)
 inline const char* QuickButtonParam(int action)
 {
     static const char* const kNames[kQuickActionCount] = {
-        "quickCopyAtoB", "quickCopyBtoA", "quickSwapAB",
+        "quickCopyAtoB", "quickCopyBtoA", "quickSwapAB", "quickPunchIn", "quickPunchOut",
         "quickCopyStage", "quickPasteStage", "quickPasteReversed", "quickPasteContinued",
         "quickFlatten",
         "quickCopyAll", "quickPasteAll" };

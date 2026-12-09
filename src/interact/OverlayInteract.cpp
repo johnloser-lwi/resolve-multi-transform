@@ -1023,7 +1023,22 @@ bool MultiTransformInteract::penMotion(const OFX::PenArgs& args)
 
 bool MultiTransformInteract::penUp(const OFX::PenArgs& args)
 {
-    if (!_captured) return false;
+    // Nothing captured: the only uncaptured release that does anything is one
+    // on the Quick panel's Punch rows, which act on release (QuickWidget::penUp
+    // says why). Outside any edit block, like the rest of the Quick panel.
+    if (!_captured)
+    {
+        OverlayContext c;
+        if (!buildContext(c, args.time, args.pixelScale)) return false;
+        if (!c.showQuick || c.showLibrary) return false;
+        try
+        {
+            _quick.layout(c);
+            if (_quick.penUp(c, args.penPosition)) { requestRedraw(); return true; }
+        }
+        catch (...) {}
+        return false;
+    }
 
     OverlayContext c;
     const bool ok = buildContext(c, args.time, args.pixelScale);

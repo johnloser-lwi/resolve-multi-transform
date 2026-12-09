@@ -181,7 +181,7 @@ Save Preset / Save Active Stage / Load Preset / Load (Fit to Clip)
 | Easing | the active stage's easing and bounce, its curve library entry, and its motion path |
 | Render | motion blur and sampling |
 | Overlay | the viewer overlay's switches |
-| Quick | the eight [Quick Control](#quick-control) actions, one button each |
+| Quick | the twelve [Quick Control](#quick-control) actions, one button each |
 | Presets | the preset folder |
 
 There are no collapsible groups: the tab is the section. (Resolve draws a thin separator line for
@@ -503,11 +503,12 @@ they work in both Resolve and Fusion.
 
 ### Quick Control
 
-Ten one-shot actions, one button each, on the Inspector's **Quick** tab:
+Twelve actions, one button each, on the Inspector's **Quick** tab:
 
 | Action | Acts on |
 |---|---|
 | Copy A to B / Copy B to A / Swap A and B | the active stage's two ends |
+| Punch In / Punch Out | the active stage's B zoom, up or down by 0.1 |
 | Copy Stage / Paste Stage | the active stage |
 | Paste Reversed / Paste Continued | a stage: the copied one, as an [out animation](#out-animations-from-an-intro) |
 | Flatten to Stage 1 | the whole animation |
@@ -518,7 +519,11 @@ full-width buttons there pushed the controls actually being adjusted most of a s
 their own tab they no longer cost anything elsewhere, so each is a single click. Flatten and the
 Paste actions overwrite work; Resolve's undo puts it back.
 
-The same ten are on the overlay behind the **QUICK** button, so none of this needs the Inspector
+**Punch In** and **Punch Out** are for dialling a push-in or pull-out without leaving the tab: each
+press steps the B pose's Scale by 0.1 (1.0, 1.1, 1.2 ...), and with Link Scale off, Scale Y with it.
+Punch Out stops at 0.1. Every press is its own undo step.
+
+The same twelve are on the overlay behind the **QUICK** button, so none of this needs the Inspector
 at all. See [the overlay](#viewer-overlay).
 
 ### Out animations from an intro
@@ -772,8 +777,10 @@ TIME  PATH  OPAC  CURVE  LIB               LOAD   ← panels
 ```
 
 **QUICK** raises the [Quick Control](#quick-control) panel over the middle of the image: the same
-eight actions as the Inspector's dropdown, one per row, grouped by what each overwrites — the two
-ends of a stage, a whole stage, the whole effect. Picking one runs it and closes the panel.
+actions as the Inspector's Quick tab, one per row, grouped by what each overwrites — the two
+ends of a stage, the B zoom, a whole stage, the whole effect. Picking one runs it and closes the
+panel, except Punch In and Punch Out: the panel stays up for those, with the current B zoom shown
+under them, so the zoom can be stepped press after press.
 
 Behind a button rather than laid out along the toolbar, because eight more boxes permanently over
 the picture is exactly the crowding the two-row toolbar exists to avoid — and it keeps Paste and

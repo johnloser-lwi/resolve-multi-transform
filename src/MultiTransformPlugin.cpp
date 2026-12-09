@@ -450,6 +450,7 @@ private:
     /** @brief Move poses between a stage's two ends.
      *  @param mode 0 copies From onto To, 1 copies To onto From, 2 swaps them. */
     void             transferEnds(int stage, int mode);
+    void             punchEndScale(int stage, double delta);   ///< B scale += delta
 
     /** @brief Run one QuickAction. Shared by the Inspector's Apply button and
      *  the overlay's QUICK panel, so the two can never drift apart. */
@@ -1296,6 +1297,8 @@ void MultiTransformPlugin::runQuickAction(int action)
         case kQuickCopyFromTo:  transferEnds(activeStageIndex(), 0); break;
         case kQuickCopyToFrom:  transferEnds(activeStageIndex(), 1); break;
         case kQuickSwapEnds:    transferEnds(activeStageIndex(), 2); break;
+        case kQuickPunchIn:     punchEndScale(activeStageIndex(),  kPunchStep); break;
+        case kQuickPunchOut:    punchEndScale(activeStageIndex(), -kPunchStep); break;
         case kQuickCopyStage:   copyStage();          break;
         case kQuickPasteStage:  pasteStage();         break;
         case kQuickPasteReversed:  pasteOutStage(mtx::kOutReverse);  break;
@@ -1763,6 +1766,26 @@ void MultiTransformPlugin::transferEnds(int stage, int mode)
         h.pathC1->setValue(c2x, c2y);
         h.pathC2->setValue(c1x, c1y);
     }
+}
+
+/** Punch In / Punch Out: step the B (end) zoom of a stage, so a push-in or
+ *  pull-out can be dialled from the Quick panel by pressing repeatedly rather
+ *  than by leaving it for the B tab's Scale slider. See PunchedScale for the
+ *  rounding. The overlay's QUICK panel does the same thing itself, in
+ *  QuickWidget::penUp, rather than through the quickFromOverlay trigger.
+ *
+ *  With Link Scale off, Scale Y gets the same step, so the zoom stays a zoom
+ *  instead of stretching one axis. */
+void MultiTransformPlugin::punchEndScale(int stage, double delta)
+{
+    StageParamHandles& h = _stage[stage];
+    mtx::EditBlock block(this, delta > 0.0 ? "Punch In" : "Punch Out");
+
+    h.scaleTo->setValue(PunchedScale(h.scaleTo->getValue(), delta));
+
+    bool linked = true;
+    h.linkScale->getValue(linked);
+    if (!linked) h.scaleYTo->setValue(PunchedScale(h.scaleYTo->getValue(), delta));
 }
 
 void MultiTransformPlugin::applyPreset(const mtx::PresetData& d)
@@ -3295,6 +3318,9 @@ void MultiTransformPluginFactory::describeInContext(OFX::ImageEffectDescriptor& 
             "Copy the active stage's A pose onto its B pose.",
             "Copy the active stage's B pose onto its A pose.",
             "Swap the active stage's A and B poses.",
+            "Zoom the active stage's B pose in by 0.1 -- 1.0 becomes 1.1, then 1.2 -- for "
+            "building a push-in without leaving this tab. Each press is its own undo step.",
+            "Zoom the active stage's B pose out by 0.1, down to 0.1 at the least.",
             "Copy the whole active stage -- poses, timing, easing and path -- to a clipboard "
             "shared by every instance of this effect.",
             "Replace the active stage with the copied one.",
